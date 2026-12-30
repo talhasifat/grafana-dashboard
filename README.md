@@ -1,4 +1,21 @@
-# System & Application Observability: Practical Assessment
+# Monitoring an order API with Grafana
+
+A failed order and an unreachable API look different in Grafana. This lab demonstrates the difference with a Flask API, a nine-panel dashboard and a controlled outage. Prometheus scrapes the API and the Ubuntu VM every 15 seconds. A separate MicroK8s workload sends sample logs through Alloy to Loki.
+
+[Setup](#6-setup) · [Dashboard](grafana/dashboards/observability.json) · [Email alert](#11-email-alerting) · [Test scenarios](#12-demonstration-script) · [Screenshots](evidence)
+
+![Grafana dashboard from the observability lab](evidence/Screenshot%202026-11-12%20103231.png)
+
+## What to watch during the demo
+
+| Experiment | Expected signal |
+| --- | --- |
+| Generate failing orders | The 5xx rate rises while `up{job="orderapi"}` stays at 1. Prometheus can still scrape the process. |
+| Stop the API container | The target drops to 0. Once configured, the Grafana alert waits through its pending period and emails the test inbox. |
+| Inspect Kubernetes logs | Search for `{namespace="observability-demo"}` in Explore. The log generator emits its own periodic errors independently of API traffic. |
+
+<details>
+<summary>Practical assessment details</summary>
 
 | | |
 |---|---|
@@ -6,14 +23,9 @@
 | **Candidate ID** | `30260` |
 | **Instructor** | Lipton Ahammed |
 | **Submission date** | 12 Nov 2026 |
-| **GitHub URL** | `https://github.com/talhasifat/grafana-dashboardO` |
+| **GitHub URL** | [talhasifat/grafana-dashboard](https://github.com/talhasifat/grafana-dashboard) |
 
-A working observability platform that collects **real host metrics**, **real HTTP application metrics**, **real Kubernetes pod logs**, shows them in **Grafana**, and sends an **email alert** when the application goes down.
-
-<img width="1917" height="915" alt="Screenshot 2026-11-12 103231" src="https://github.com/user-attachments/assets/9ef437a0-fe8f-4dc2-967b-9910ce310c89" />
-
-
----
+</details>
 
 ## 1. What this project delivers
 
@@ -24,22 +36,9 @@ A working observability platform that collects **real host metrics**, **real HTT
 | 3 | Email alerting | A Grafana alert rule (`OrderAPI target down`) fires after a controlled failure and Grafana sends an email through SMTP. |
 
 ---
-<img width="2720" height="2192" alt="observability_architecture" src="https://github.com/user-attachments/assets/47c3b21a-fe5d-400a-b2f5-f7ebe7bec353" />
-
 ## 2. Architecture
 
-```
-METRICS
-  Ubuntu VM --> Node Exporter ----\
-                                   >--> Prometheus --> Grafana (PromQL dashboards)
-  Order API (/metrics) -----------/
-
-LOGS
-  MicroK8s pod (stdout/stderr) --> Grafana Alloy --> Loki --> Grafana (Explore / LogQL)
-
-ALERTING
-  Grafana alert rule --> SMTP server --> recipient inbox
-```
+![Metrics from Docker Compose and logs from MicroK8s converge in Grafana](evidence/observability_architecture.png)
 
 ### Where things run
 
@@ -64,39 +63,13 @@ Alloy runs inside MicroK8s, and Loki runs in Docker Compose on the same VM. Loki
 
 ## 4. Project structure
 
-```
-30260_observability/
-├── README.md
-├── compose.yaml
-├── .env.example
-├── .gitignore
-├── app/
-│   ├── Dockerfile
-│   ├── app.py
-│   └── requirements.txt
-├── prometheus/
-│   └── prometheus.yml
-├── loki/
-│   └── config.yml
-├── kubernetes/
-│   ├── namespace.yaml
-│   ├── workload.yaml
-│   └── alloy-values.yaml
-├── grafana/
-│   ├── dashboards/
-│   │   └── observability.json
-│   └── provisioning/
-│       ├── dashboards/dashboards.yml
-│       └── datasources/datasources.yml
-├── alerting/
-│   ├── alert-rule.yaml
-│   └── configuration-notes.md
-├── scripts/
-│   ├── make_dashboard.py
-│   └── traffic-test.sh
-└── evidence/
-    └── (screenshots)
-```
+| Task | Files |
+| --- | --- |
+| Start the services | [Compose stack](compose.yaml) · [Environment template](.env.example) |
+| Generate requests | [Flask API](app/app.py) · [Traffic script](scripts/traffic-test.sh) |
+| Collect metrics | [Scrape targets](prometheus/prometheus.yml) · [Dashboard generator](scripts/make_dashboard.py) |
+| Collect logs | [Kubernetes workload](kubernetes/workload.yaml) · [Alloy configuration](kubernetes/alloy-values.yaml) · [Loki configuration](loki/config.yml) |
+| Configure Grafana | [Data sources and dashboard provisioning](grafana/provisioning) · [Dashboard JSON](grafana/dashboards/observability.json) |
 
 ---
 
@@ -125,7 +98,8 @@ microk8s helm3 version
 ### 6.1 Configure environment variables
 
 ```bash
-cd ~/30260_observability
+git clone https://github.com/talhasifat/grafana-dashboard.git
+cd grafana-dashboard
 cp .env.example .env
 nano .env
 ```
@@ -141,7 +115,7 @@ nano .env
 | `SMTP_FROM` | Sender address |
 | `LOKI_BIND_IP` | Address Loki publishes on. Use `172.17.0.1` so MicroK8s pods can reach it. |
 
-Check the Docker bridge address if unsure:
+Check the bridge address. If it differs from `172.17.0.1`, update both `LOKI_BIND_IP` and the push URL in `kubernetes/alloy-values.yaml`, then use that address in the readiness checks.
 
 ```bash
 ip -4 addr show docker0 | grep inet
@@ -185,7 +159,7 @@ Alloy discovers pods, labels each log line with `namespace`, `pod`, `container` 
 
 ## 7. Access (private to the laptop)
 
-All services listen on `127.0.0.1` inside the VM (Loki on the Docker bridge address). Nothing is published on a public interface. To open them from a Windows browser, use an SSH tunnel and keep that terminal open:
+Grafana, Prometheus and the API publish on the VM’s loopback address. Loki uses the configured bridge address. Node Exporter uses host networking, so restrict inbound access to port 9100 on the VM. To open them from a Windows browser, use an SSH tunnel and keep that terminal open:
 
 ```powershell
 vagrant ssh -- -L 3000:127.0.0.1:3000 -L 9090:127.0.0.1:9090 -L 8000:127.0.0.1:8000
@@ -238,8 +212,7 @@ curl -s localhost:8000/metrics | grep orderapi
 
 ## 9. Prometheus
 
-<img width="1913" height="892" alt="Screenshot 2026-11-12 103110" src="https://github.com/user-attachments/assets/b508cd29-4dd2-41b9-aaab-11193e129e3c" />
-
+![Prometheus scrape targets](evidence/Screenshot%202026-11-12%20103110.png)
 
 `prometheus/prometheus.yml` defines two scrape jobs with a 15 s interval:
 
@@ -281,8 +254,7 @@ The values match closely; small differences come from the moment each value is r
 ---
 
 ## 10. Grafana dashboard
-<img width="1912" height="916" alt="Screenshot 2026-11-12 103158" src="https://github.com/user-attachments/assets/dfef12fc-4ef1-4fa5-8863-bc3e600dad26" />
-
+![Grafana metrics dashboard](evidence/Screenshot%202026-11-12%20103158.png)
 
 Dashboard: **Observability / System & Application Observability**, with 9 panels:
 
@@ -305,8 +277,7 @@ docker compose restart grafana
 
 ### Kubernetes logs in Grafana Explore
 
-<img width="1917" height="922" alt="Screenshot 2026-11-12 103314" src="https://github.com/user-attachments/assets/21fa1c67-23c2-4b23-902a-7a382a87d365" />
-
+![Kubernetes logs in Grafana Explore](evidence/Screenshot%202026-11-12%20103314.png)
 
 Open **Explore**, choose the **Loki** data source, set the range to *Last 15 minutes* and run one query at a time:
 
@@ -334,12 +305,10 @@ Open **Explore**, choose the **Loki** data source, set the range to *Last 15 min
 
 SMTP credentials are passed to Grafana through environment variables (`GF_SMTP_*`, read from `.env`). They are not stored in any committed file.
 
-Exported rule: `alerting/alert-rule.yaml`. Details: `alerting/configuration-notes.md`.
+Configure the contact point, notification policy and rule in Grafana using the table above. The checked-in provisioning files cover data sources and dashboards only.
 
 ### Trigger the alert safely
-<img width="747" height="723" alt="Screenshot 2026-11-12 102956" src="https://github.com/user-attachments/assets/f3cad9e8-5455-44da-9734-a9c838db6638" />
-
-
+![Email alert demonstration](evidence/Screenshot%202026-11-12%20102956.png)
 
 ```bash
 docker compose stop app      # the target goes DOWN
@@ -347,21 +316,20 @@ docker compose stop app      # the target goes DOWN
 docker compose start app     # the rule returns to Normal
 ```
 
-
 ---
 
 ## 12. Demonstration script
 
-1. **Normal request:** `./scripts/traffic-test.sh normal`. The request rate is about 1/s, the error rate is low, and the log-generator prints `INFO` lines.
-2. **Higher traffic:** `./scripts/traffic-test.sh high`. The requests/s panel and p95 latency rise, and the created-orders counter climbs quickly.
-3. **Controlled failure:** `./scripts/traffic-test.sh failure`. The error rate and failed-orders panels rise. In Grafana Explore, the Kubernetes `ERROR` lines are visible next to the metric change.
+1. **Normal request:** `bash scripts/traffic-test.sh normal`. The request rate is about 1/s, the error rate is low, and the log-generator prints `INFO` lines.
+2. **Higher traffic:** `bash scripts/traffic-test.sh high`. The requests/s panel and p95 latency rise, and the created-orders counter climbs quickly.
+3. **Controlled failure:** `bash scripts/traffic-test.sh failure`. The error rate and failed-orders panels rise. Kubernetes log messages come from a separate generator, so their timing does not identify the cause of API errors.
 4. **Alert:** `docker compose stop app`, wait for the alert to fire, and see the email.
 
 Before/after counter check:
 
 ```bash
 curl -s localhost:8000/metrics | grep orderapi_orders_created_total   # before
-./scripts/traffic-test.sh normal
+bash scripts/traffic-test.sh normal
 curl -s localhost:8000/metrics | grep orderapi_orders_created_total   # after
 ```
 
@@ -389,15 +357,7 @@ microk8s kubectl logs -n observability-demo deploy/log-generator --tail=10
 
 ## 14. Evidence
 
-Screenshots are stored in `evidence/`. Credentials and sensitive details are hidden.
-
-| File | Shows |
-|---|---|
-| `compose-and-cluster.png` | Versions, `docker compose ps`, MicroK8s status, `kubectl get pods -A` |
-| `prometheus-targets.png` | Both targets UP |
-| `grafana-metrics.png` | The metrics dashboard |
-| `kubernetes-logs.png` | `kubectl logs` and the matching Grafana Explore query |
-| `email-alert.png` | The received alert email (subject and time) |
+The [evidence directory](evidence) contains the architecture diagram and seven screenshots. Use the [verification checklist](#13-verification-checklist) to compare your own lab results.
 
 ---
 
@@ -431,14 +391,13 @@ docker compose down -v
 ## 17. Security notes
 
 - No credentials are in the repository. `.env` is ignored by Git, and `.env.example` has placeholders only.
-- When creating a ZIP, exclude `.env` (see below).
-- Observability ports are bound to `127.0.0.1` (Loki to the Docker bridge address only).
+- Check the tracked files for sensitive data before exporting. The command below includes committed files only.
+- Keep the VM isolated. Restrict Node Exporter on the host and allow Loki access only from the lab network.
 
 ### Create the submission ZIP
 
 ```bash
-cd ~
-zip -r 30260_observability.zip 30260_observability -x "30260_observability/.env" "*/__pycache__/*"
+git archive --format=zip --output=../30260_observability.zip HEAD
 ```
 
 ---
